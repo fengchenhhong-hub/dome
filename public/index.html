@@ -158,6 +158,13 @@ dialog{padding:0;border:1px solid #71614c;background:#1d1c19;color:var(--paper);
 .studio-enhanced .room-dock>.object{position:absolute;top:0;left:50%;width:152px;max-width:none;margin:0;--angle:var(--arc-angle,0deg)!important;--pose-angle:var(--angle);z-index:var(--arc-depth,1);transform:translateX(calc(-50% + var(--arc-x,0px))) translateY(var(--arc-y,0px)) scale(var(--arc-scale,1))!important;transform-origin:50% 0;transition:transform .6s cubic-bezier(.16,1,.3,1);opacity:1;filter:none;cursor:pointer}
 .studio-enhanced .room-dock>.object:hover,.studio-enhanced .room-dock>.object:focus-visible{--lift:-5px;--pose-angle:calc(var(--angle)*.75);--pose-tilt:2deg}
 .studio-enhanced .room-dock>.object[data-arc-hidden=true]{visibility:hidden;pointer-events:none}
+.studio-enhanced .room-dock{touch-action:pan-y;-webkit-user-select:none;user-select:none}
+.studio-enhanced .room-dock img{-webkit-user-drag:none}
+.studio-enhanced .room-dock.is-tracking>.object{transition:none}
+@media(hover:hover) and (pointer:fine){
+  .studio-enhanced .room-dock,.studio-enhanced .room-dock>.object{cursor:grab}
+  .studio-enhanced .room-dock.is-dragging,.studio-enhanced .room-dock.is-dragging>.object{cursor:grabbing}
+}
 .studio-enhanced .object-icon{height:142px;width:142px}
 .studio-enhanced .object-title{margin-top:19px}
 .studio-enhanced .object-sub{font-size:8px;letter-spacing:.045em}
@@ -741,7 +748,7 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
   const instruction = document.createElement('span');
   instruction.className = 'studio-sr-only';
   instruction.id = 'studio-card-instruction';
-  instruction.textContent = '点击或按回车、空格打开作品详情；使用左右方向键切换中央作品，按Home或End选择首尾作品。';
+  instruction.textContent = '左右滑动、拖动或按左右方向键可切换作品。点击或按回车、空格打开详情。按 Home 或 End 选择首尾作品。';
   dock.append(instruction);
 
   const selection = document.createElement('div');
@@ -794,37 +801,53 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
   function itemData(key) {
     return cases[key] || { title: key, role: '' };
   }
-  function circularDistance(index) {
-    let distance = index - selected;
+  let spacing = 0;
+  let slideOffset = 0;
+  let settleFrame = 0;
+  function circularDistance(index, offset = 0) {
+    let distance = index - selected + offset;
     const half = cards.length / 2;
     if (distance > half) distance -= cards.length;
     if (distance < -half) distance += cards.length;
     return distance;
   }
-  function updateGeometry() {
-    const width = room.getBoundingClientRect().width;
-    const spacing = small.matches ? Math.min(108, width * 0.282) : Math.min(204, width * 0.162);
-    let captionBottom = 0;
+  function positionCards(offset) {
+    slideOffset = offset;
+    const edge = small.matches ? 1 : 2;
     cards.forEach((card, index) => {
-      const distance = circularDistance(index);
+      const distance = circularDistance(index, offset);
       const magnitude = Math.abs(distance);
-      const isSelected = index === selected;
-      const hiddenAtWidth = small.matches && magnitude > 1;
+      const fade = Math.min(1, Math.max(0, (magnitude - edge) / (small.matches ? 1 : 0.5)));
       card.dataset.arcDistance = String(distance);
-      card.dataset.current = String(isSelected);
-      card.dataset.arcHidden = String(hiddenAtWidth);
+      card.dataset.arcHidden = String(fade >= 1);
+      card.style.opacity = fade ? String(1 - fade) : '';
       card.style.setProperty('--arc-x', `${(distance * spacing).toFixed(2)}px`);
       const cardY = magnitude * (small.matches ? 16 : 10);
-      const cardScale = isSelected ? 1.055 : small.matches ? 0.82 : magnitude === 1 ? 0.94 : 0.86;
+      const sideScale = small.matches ? 0.82 : 0.94;
+      const cardScale = 1.055 + (sideScale - 1.055) * Math.min(magnitude, 1)
+        - (small.matches ? 0 : 0.08) * Math.min(1, Math.max(0, magnitude - 1));
       card.style.setProperty('--arc-y', `${cardY}px`);
       card.style.setProperty('--arc-angle', `${(distance * -7).toFixed(2)}deg`);
       card.style.setProperty('--arc-scale', String(cardScale));
+      card.style.setProperty('--arc-depth', String(Math.round((5 - magnitude) * 10)));
+    });
+  }
+  function updateGeometry() {
+    const width = room.getBoundingClientRect().width;
+    spacing = small.matches ? Math.min(108, width * 0.282) : Math.min(204, width * 0.162);
+    positionCards(slideOffset);
+    let captionBottom = 0;
+    cards.forEach((card, index) => {
+      const magnitude = Math.abs(circularDistance(index));
+      const isSelected = index === selected;
+      const hiddenAtWidth = small.matches && magnitude > 1;
+      card.dataset.current = String(isSelected);
       const caption = card.querySelector('.object-sub');
       if (!hiddenAtWidth && caption) {
-        const bottom = card.offsetTop + cardY + (caption.offsetTop + caption.offsetHeight) * cardScale;
+        const cardScale = isSelected ? 1.055 : small.matches ? 0.82 : magnitude === 1 ? 0.94 : 0.86;
+        const bottom = card.offsetTop + magnitude * (small.matches ? 16 : 10) + (caption.offsetTop + caption.offsetHeight) * cardScale;
         captionBottom = Math.max(captionBottom, bottom);
       }
-      card.style.setProperty('--arc-depth', String(5 - magnitude));
       card.setAttribute('aria-current', String(isSelected));
       card.setAttribute('aria-hidden', String(hiddenAtWidth));
       card.tabIndex = isSelected ? 0 : -1;
@@ -833,6 +856,12 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
     selection.style.top = `${Math.ceil(dock.offsetTop + captionBottom + gap)}px`;
   }
   function select(index, focusCard = false) {
+    if (settleFrame) {
+      cancelAnimationFrame(settleFrame);
+      settleFrame = 0;
+      slideOffset = 0;
+      dock.classList.remove('is-tracking');
+    }
     selected = (index + cards.length) % cards.length;
     const card = cards[selected];
     const key = card.dataset.case;
@@ -851,6 +880,97 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
     document.dispatchEvent(new CustomEvent('studio:selection', { detail: { key } }));
     if (focusCard) card.focus({ preventScroll: true });
   }
+  let gesture = null;
+  let suppressDockClick = false;
+  function settleCards() {
+    const startOffset = slideOffset;
+    const start = performance.now();
+    function tick(now) {
+      const t = reduced.matches || motionPaused || document.hidden || !startOffset ? 1 : Math.min(1, (now - start) / 210);
+      positionCards(startOffset * (1 - t) ** 3);
+      if (t < 1) {
+        settleFrame = requestAnimationFrame(tick);
+      } else {
+        settleFrame = 0;
+        dock.classList.remove('is-tracking');
+      }
+    }
+    tick(start);
+  }
+  function finishGesture(commit) {
+    if (!gesture) return;
+    const { id, dragging, travel } = gesture;
+    gesture = null;
+    if (dock.hasPointerCapture(id)) dock.releasePointerCapture(id);
+    if (!dragging) return;
+    dock.classList.remove('is-dragging');
+    const step = commit && Math.abs(travel) >= Math.min(0.48, 72 / (spacing * view.scale))
+      ? Math.sign(travel) : 0;
+    if (step) {
+      slideOffset -= step;
+      select(selected - step, dock.contains(document.activeElement));
+    }
+    settleCards();
+  }
+  // Listen before the chapter's capture-phase click handler. A fresh press or
+  // keyboard activation can open a chapter immediately after a drag.
+  document.addEventListener('click', event => {
+    if (suppressDockClick && event.detail !== 0 && dock.contains(event.target)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  document.addEventListener('pointerdown', event => {
+    if (!event.isPrimary) {
+      if (gesture && event.pointerType === 'touch') {
+        suppressDockClick = true;
+        finishGesture(false);
+      }
+      return;
+    }
+    suppressDockClick = false;
+    if (gesture || !dock.contains(event.target) || event.button !== 0) return;
+    if (event.pointerType === 'touch' && (event.clientX < 18 || event.clientX > innerWidth - 18)) return;
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false, initialOffset: 0, travel: 0 };
+  }, true);
+  function trackGesture(event) {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (!gesture.dragging) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+      suppressDockClick = true;
+      if (Math.abs(dx) <= 1.35 * Math.abs(dy)) {
+        finishGesture(false);
+        return;
+      }
+      gesture.dragging = true;
+      gesture.initialOffset = slideOffset;
+      cancelAnimationFrame(settleFrame);
+      settleFrame = 0;
+      dock.classList.add('is-dragging', 'is-tracking');
+      dock.setPointerCapture(event.pointerId);
+    }
+    gesture.travel = dx / (spacing * view.scale);
+    positionCards(Math.max(-1, Math.min(1, gesture.initialOffset + gesture.travel)));
+  }
+  window.addEventListener('pointermove', trackGesture, { passive: true });
+  window.addEventListener('pointerup', event => {
+    if (gesture && gesture.id === event.pointerId) {
+      if (gesture.dragging) trackGesture(event);
+      finishGesture(true);
+    }
+  });
+  function cancelGesture(event) {
+    if (gesture && gesture.id === event.pointerId) {
+      suppressDockClick = true;
+      finishGesture(false);
+    }
+  }
+  window.addEventListener('pointercancel', cancelGesture);
+  dock.addEventListener('lostpointercapture', event => { if (event.target === dock) cancelGesture(event); });
+  window.addEventListener('blur', () => finishGesture(false));
+  dock.addEventListener('dragstart', event => event.preventDefault());
   cards.forEach(card => {
     const name = card.querySelector('.object-title');
     const title = name ? name.textContent : '作品';
