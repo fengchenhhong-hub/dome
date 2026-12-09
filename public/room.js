@@ -183,13 +183,20 @@
  new MutationObserver(syncMotion).observe(viewer,{attributes:true,attributeFilter:['open']});
  new MutationObserver(syncMotion).observe(document.body,{attributes:true,attributeFilter:['class']});
  if(typeof IntersectionObserver==='function'){new IntersectionObserver(entries=>{inView=entries[0].isIntersecting;syncMotion();},{threshold:.03}).observe(room);}
+ let appliedReduced = null;
  const onMotionChange=()=>{
+   if (appliedReduced === reduced.matches) return;
+   appliedReduced = reduced.matches;
    canvas.style.opacity=reduced.matches?'0':'';
    if(reduced.matches){stopRender();resetProjection();waterStatus('reduced-motion');}
    else{if(!textureReady)setup();syncMotion();}
  };
  if(typeof reduced.addEventListener==='function')reduced.addEventListener('change',onMotionChange);
  else if(typeof reduced.addListener==='function')reduced.addListener(onMotionChange);
+ // The room also mirrors the system preference for its CSS animations.
+ // Reconcile the renderer if a browser coalesces media-query change events.
+ new MutationObserver(onMotionChange).observe(room,{attributes:true,attributeFilter:['class']});
+ onMotionChange();
  room.dataset.motionState='running';
  let triedEmbedded = false;
  photo.onload = setup;
