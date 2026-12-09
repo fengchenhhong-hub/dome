@@ -160,7 +160,9 @@ dialog{padding:0;border:1px solid #71614c;background:#1d1c19;color:var(--paper);
 .studio-enhanced .room-dock>.object[data-arc-hidden=true]{visibility:hidden;pointer-events:none}
 .studio-enhanced .room-dock{touch-action:pan-y;-webkit-user-select:none;user-select:none}
 .studio-enhanced .room-dock img{-webkit-user-drag:none}
-.studio-enhanced .room-dock.is-tracking>.object{transition:none}
+.studio-enhanced .room-dock.is-tracking>.object,
+.studio-enhanced .room-dock.is-tracking .object-icon,
+.studio-enhanced .room-dock.is-tracking .object-reflection img{transition:none}
 @media(hover:hover) and (pointer:fine){
   .studio-enhanced .room-dock,.studio-enhanced .room-dock>.object{cursor:grab}
   .studio-enhanced .room-dock.is-dragging,.studio-enhanced .room-dock.is-dragging>.object{cursor:grabbing}
@@ -377,7 +379,7 @@ document.querySelectorAll('[data-image]').forEach(button=>button.addEventListene
 function closeViewer(){if(viewer.open)viewer.close();if(restoreFocus&&typeof restoreFocus.focus==='function')restoreFocus.focus();}
 document.querySelector('#close-viewer').addEventListener('click',closeViewer);viewer.addEventListener('cancel',event=>{event.preventDefault();closeViewer();});viewer.addEventListener('click',event=>{if(event.target===viewer){const r=viewer.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)closeViewer();}});
 
-</script><script src="room.js?v=20261121-portfolio"></script><script data-source="projection.js?v=20261121-eight">
+</script><script src="room.js?v=20261210-water"></script><script data-source="projection.js?v=20261121-eight">
 /* The light carries real stills; full films remain at the Feishu entry. */
 (() => {
   'use strict';
@@ -802,20 +804,22 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
     return cases[key] || { title: key, role: '' };
   }
   let spacing = 0;
-  let slideOffset = 0;
+  let trackPosition = 0;
   let settleFrame = 0;
-  function circularDistance(index, offset = 0) {
-    let distance = index - selected + offset;
-    const half = cards.length / 2;
-    if (distance > half) distance -= cards.length;
-    if (distance < -half) distance += cards.length;
-    return distance;
+  let wheelEnd = 0;
+  let gesture = null;
+  let suppressDockClick = false;
+  function wrapIndex(index) {
+    return ((index % cards.length) + cards.length) % cards.length;
   }
-  function positionCards(offset) {
-    slideOffset = offset;
+  function circularDistance(index, center) {
+    const delta = index - center;
+    return delta - cards.length * Math.floor(delta / cards.length + 0.5);
+  }
+  function positionCards() {
     const edge = small.matches ? 1 : 2;
     cards.forEach((card, index) => {
-      const distance = circularDistance(index, offset);
+      const distance = circularDistance(index, trackPosition);
       const magnitude = Math.abs(distance);
       const fade = Math.min(1, Math.max(0, (magnitude - edge) / (small.matches ? 1 : 0.5)));
       card.dataset.arcDistance = String(distance);
@@ -835,10 +839,10 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
   function updateGeometry() {
     const width = room.getBoundingClientRect().width;
     spacing = small.matches ? Math.min(108, width * 0.282) : Math.min(204, width * 0.162);
-    positionCards(slideOffset);
+    positionCards();
     let captionBottom = 0;
     cards.forEach((card, index) => {
-      const magnitude = Math.abs(circularDistance(index));
+      const magnitude = Math.abs(circularDistance(index, selected));
       const isSelected = index === selected;
       const hiddenAtWidth = small.matches && magnitude > 1;
       card.dataset.current = String(isSelected);
@@ -855,14 +859,8 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
     const gap = small.matches ? 21 : 26;
     selection.style.top = `${Math.ceil(dock.offsetTop + captionBottom + gap)}px`;
   }
-  function select(index, focusCard = false) {
-    if (settleFrame) {
-      cancelAnimationFrame(settleFrame);
-      settleFrame = 0;
-      slideOffset = 0;
-      dock.classList.remove('is-tracking');
-    }
-    selected = (index + cards.length) % cards.length;
+  function updateSelection(index, focusCard) {
+    selected = wrapIndex(index);
     const card = cards[selected];
     const key = card.dataset.case;
     const data = itemData(key);
@@ -880,14 +878,33 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
     document.dispatchEvent(new CustomEvent('studio:selection', { detail: { key } }));
     if (focusCard) card.focus({ preventScroll: true });
   }
-  let gesture = null;
-  let suppressDockClick = false;
-  function settleCards() {
-    const startOffset = slideOffset;
+  function stopGlide() {
+    cancelAnimationFrame(settleFrame);
+    settleFrame = 0;
+    clearTimeout(wheelEnd);
+  }
+  function select(index, focusCard = false) {
+    stopGlide();
+    if (gesture && dock.hasPointerCapture(gesture.id)) dock.releasePointerCapture(gesture.id);
+    gesture = null;
+    dock.classList.remove('is-tracking', 'is-dragging');
+    trackPosition = index;
+    updateSelection(index, focusCard);
+  }
+  function moveTrack(position) {
+    trackPosition = position;
+    const center = wrapIndex(Math.round(position));
+    if (center === selected) positionCards();
+    else updateSelection(center, dock.contains(document.activeElement));
+  }
+  function settleCards(target) {
+    const from = trackPosition;
+    const distance = Math.abs(target - from);
+    const duration = Math.min(470, 140 + distance * 150);
     const start = performance.now();
     function tick(now) {
-      const t = reduced.matches || motionPaused || document.hidden || !startOffset ? 1 : Math.min(1, (now - start) / 210);
-      positionCards(startOffset * (1 - t) ** 3);
+      const t = reduced.matches || motionPaused || document.hidden || distance < 0.001 ? 1 : Math.max(0, Math.min(1, (now - start) / duration));
+      moveTrack(target + (from - target) * (1 - t) ** 3);
       if (t < 1) {
         settleFrame = requestAnimationFrame(tick);
       } else {
@@ -899,18 +916,21 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
   }
   function finishGesture(commit) {
     if (!gesture) return;
-    const { id, dragging, travel } = gesture;
+    const { id, dragging, origin, speed, lastMove } = gesture;
     gesture = null;
     if (dock.hasPointerCapture(id)) dock.releasePointerCapture(id);
-    if (!dragging) return;
+    if (!dragging && !dock.classList.contains('is-tracking')) return;
     dock.classList.remove('is-dragging');
-    const step = commit && Math.abs(travel) >= Math.min(0.48, 72 / (spacing * view.scale))
-      ? Math.sign(travel) : 0;
-    if (step) {
-      slideOffset -= step;
-      select(selected - step, dock.contains(document.activeElement));
+    if (!commit) {
+      moveTrack(Math.round(origin));
+      dock.classList.remove('is-tracking');
+      return;
     }
-    settleCards();
+    // A held release lands nearby. A flick carries on briefly in its last direction.
+    const freshness = Math.max(0, 1 - (performance.now() - lastMove) / 100);
+    const coastLimit = Math.min(1.8, Math.abs(trackPosition - origin) * 0.85);
+    const coast = reduced.matches || motionPaused ? 0 : Math.max(-coastLimit, Math.min(coastLimit, speed * 140 * freshness));
+    settleCards(Math.round(trackPosition + coast));
   }
   // Listen before the chapter's capture-phase click handler. A fresh press or
   // keyboard activation can open a chapter immediately after a drag.
@@ -931,7 +951,8 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
     suppressDockClick = false;
     if (gesture || !dock.contains(event.target) || event.button !== 0) return;
     if (event.pointerType === 'touch' && (event.clientX < 18 || event.clientX > innerWidth - 18)) return;
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false, initialOffset: 0, travel: 0 };
+    stopGlide();
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false, origin: trackPosition, speed: 0, lastMove: performance.now() };
   }, true);
   function trackGesture(event) {
     if (!gesture || gesture.id !== event.pointerId) return;
@@ -945,14 +966,18 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
         return;
       }
       gesture.dragging = true;
-      gesture.initialOffset = slideOffset;
-      cancelAnimationFrame(settleFrame);
-      settleFrame = 0;
       dock.classList.add('is-dragging', 'is-tracking');
       dock.setPointerCapture(event.pointerId);
     }
-    gesture.travel = dx / (spacing * view.scale);
-    positionCards(Math.max(-1, Math.min(1, gesture.initialOffset + gesture.travel)));
+    const position = gesture.origin - dx / (spacing * view.scale);
+    if (trackPosition === position) return;
+    const now = performance.now();
+    const elapsed = Math.max(1, now - gesture.lastMove);
+    const velocity = (position - trackPosition) / elapsed;
+    const previous = Math.sign(velocity) === Math.sign(gesture.speed) ? gesture.speed : 0;
+    gesture.speed = previous + (velocity - previous) * (1 - Math.exp(-elapsed / 45));
+    gesture.lastMove = now;
+    moveTrack(position);
   }
   window.addEventListener('pointermove', trackGesture, { passive: true });
   window.addEventListener('pointerup', event => {
@@ -971,6 +996,17 @@ document.querySelector('#close-viewer').addEventListener('click',closeViewer);vi
   dock.addEventListener('lostpointercapture', event => { if (event.target === dock) cancelGesture(event); });
   window.addEventListener('blur', () => finishGesture(false));
   dock.addEventListener('dragstart', event => event.preventDefault());
+  dock.addEventListener('wheel', event => {
+    if (gesture || event.ctrlKey || event.metaKey || !event.deltaX || Math.abs(event.deltaX) <= 1.35 * Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    stopGlide();
+    dock.classList.add('is-tracking');
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? dock.clientWidth : 1;
+    moveTrack(trackPosition + event.deltaX * unit / (spacing * view.scale));
+    // Trackpads send their own momentum deltas; only center after the stream ends.
+    wheelEnd = setTimeout(() => settleCards(Math.round(trackPosition)), 120);
+  }, { passive: false });
   cards.forEach(card => {
     const name = card.querySelector('.object-title');
     const title = name ? name.textContent : '作品';
