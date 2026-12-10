@@ -2095,6 +2095,12 @@
       "source": "reel-visual-08-grape-bloom.webp",
       "bytes": 20322,
       "sha256": "1d38cebf9a555e3afbd79dcda8bf2021135522f042c76637c86c11d7f1256bf7"
+    },
+    {
+      "path": "assets/shade-film-cover.webp",
+      "source": "shade-film-cover.webp",
+      "bytes": 33782,
+      "sha256": "a21d63dbe81c9af5aac00283b4aad5e093150515d297a5baf147104ad0951e06"
     }
   ]
 }
